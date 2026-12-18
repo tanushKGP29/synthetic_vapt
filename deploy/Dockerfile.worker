@@ -3,7 +3,7 @@
 #   podman build -f deploy/Dockerfile.worker -t vapt-worker:latest .
 #   (override the source: --build-arg LOOP_REPO=... --build-arg LOOP_REF=...)
 
-FROM docker.io/library/rust:1.88-bookworm AS build
+FROM docker.io/library/rust:1.100.1-bookworm AS build
 ARG LOOP_REPO=https://github.com/saravanan-soket/loop.git
 ARG LOOP_REF=feat/defensive-rust
 RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler cmake clang && rm -rf /var/lib/apt/lists/*
