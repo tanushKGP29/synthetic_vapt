@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import time
 from dataclasses import dataclass
@@ -122,9 +123,32 @@ def _score_stage(tracer: Tracer, trace_id: str | None, sr: StageResult, s: dict)
             tracer.score(trace_id, "audit_findings", float(s["findings_reported"]), "NUMERIC")
             sev = {str(k).lower(): v for k, v in (s.get("by_severity") or {}).items()}
             tracer.score(trace_id, "audit_high_critical", float(sev.get("critical", 0) + sev.get("high", 0)), "NUMERIC")
-        if s.get("overall_risk"):
-            tracer.score(trace_id, "audit_overall_risk", str(s["overall_risk"]).upper(), "CATEGORICAL")
+        level, why = overall_risk(s)
+        tracer.score(trace_id, "audit_overall_risk", level, "CATEGORICAL", comment=why)
     tracer.score(trace_id, f"{sr.stage}_turns", float(sr.session.get("turns") or 0), "NUMERIC")
+
+
+RISK_LEVELS = {"none": 0, "informational": 1, "info": 1, "low": 2, "medium": 3, "moderate": 3, "high": 4, "critical": 5}
+RISK_NAMES = ("NONE", "INFORMATIONAL", "LOW", "MEDIUM", "HIGH", "CRITICAL")
+_LEVEL = "|".join(RISK_LEVELS)
+RISK_RE = re.compile(rf"\b({_LEVEL})\b(?:\s*(?:-|–|/|to)\s*({_LEVEL})\b)?", re.I)
+
+
+def overall_risk(s: dict) -> tuple[str, str]:
+    """One risk level for an audit, and where it came from.
+
+    The agent writes its rating as free text ("Low-Medium. The library ..."): take the level it
+    opens with, the higher one of a range. Without a rating, use the worst reported finding.
+    With neither, say so: an audit that ran out of time has not shown the repo to be safe.
+    """
+    text = str(s.get("overall_risk") or "").strip()
+    m = RISK_RE.search(text)
+    if m:
+        return RISK_NAMES[max(RISK_LEVELS[g.lower()] for g in m.groups() if g)], f"Agent: {text}"[:1000]
+    found = [RISK_LEVELS[str(k).lower()] for k, n in (s.get("by_severity") or {}).items() if n and str(k).lower() in RISK_LEVELS]
+    if found:
+        return RISK_NAMES[max(found)], "Worst reported finding; the agent gave no overall rating."
+    return "NOT_RATED", f"No rating and no findings from the audit. {text}".strip()[:1000]
 
 
 def _score_final(tracer: Tracer, trace_id: str | None, status: str, comment: str | None = None) -> None:

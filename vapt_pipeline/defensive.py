@@ -103,6 +103,7 @@ def run_stage(
         "DEFENSIVE_LOOP_BIN": str(SHIM),
         "VAPT_REAL_LOOP_BIN": settings.loop_bin,
         "VAPT_RUN_BUDGET_MS": str(run_budget_ms(settings.stage_timeout(stage))),
+        **({"VAPT_PROVIDER": settings.provider} if settings.provider else {}),
         **trace_env,
     })
     cache_loop = sandbox.cache / "loop"

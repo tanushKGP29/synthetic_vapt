@@ -21,7 +21,11 @@ server = "defensive" if stage == "patch" else "defensive-audit"
 stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
 cfg = home / ".cache/defensive/loop" / f"{server}-{stamp}"
 (cfg / "sessions").mkdir(parents=True, exist_ok=True)
-(cfg / "settings.json").write_text(json.dumps({"defaultModel": "GLM-5.3"}))
+shared = Path(os.environ["LOOP_CODING_AGENT_DIR"])  # like loop-defensive: settings.json is rewritten, models.json is linked
+base = json.loads((shared / "settings.json").read_text()) if (shared / "settings.json").exists() else {}
+(cfg / "settings.json").write_text(json.dumps({**base, "defaultModel": "GLM-5.3"}))
+if (shared / "models.json").exists() and not (cfg / "models.json").exists():
+    (cfg / "models.json").symlink_to(shared / "models.json")
 env = dict(os.environ, LOOP_CODING_AGENT_DIR=str(cfg), LOOP_CODING_AGENT_SESSION_DIR=str(cfg / "sessions"))
 r = subprocess.run([os.environ["DEFENSIVE_LOOP_BIN"], "--cwd", str(cfg / "agent-cwd"), "--print", f"/{stage} {url}"], env=env)
 if r.returncode != 0:

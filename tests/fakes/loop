@@ -8,9 +8,11 @@ if sys.argv[1:] == ["--help"]:
     sys.exit(0)
 rec = Path(os.environ["FAKE_LOOP_RECORD"])
 settings = json.loads((Path(os.environ["LOOP_CODING_AGENT_DIR"]) / "settings.json").read_text())
+models_p = Path(os.environ["LOOP_CODING_AGENT_DIR"]) / "models.json"
+models = json.loads(models_p.read_text()) if models_p.exists() else None
 with rec.open("a") as fh:
     fh.write(json.dumps({"argv": sys.argv[1:], "traceparent": os.environ.get("TRACEPARENT"),
-                         "langfuse_host": os.environ.get("LANGFUSE_HOST"), "settings": settings}) + "\n")
+                         "langfuse_host": os.environ.get("LANGFUSE_HOST"), "settings": settings, "models": models}) + "\n")
 
 cwd = sys.argv[sys.argv.index("--cwd") + 1]
 db = Path(os.environ["LOOP_CODING_AGENT_SESSION_DIR"]) / "sessions.db"

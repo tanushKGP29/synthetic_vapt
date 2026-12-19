@@ -6,14 +6,17 @@ Langfuse spans go to an in-memory OTel exporter so we can check the trace tree a
 import gzip
 import json
 import os
+import re
 import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
 from vapt_pipeline import tracing, urls
 from vapt_pipeline.config import Settings
-from vapt_pipeline.pipeline import process, results_path
+from vapt_pipeline.pipeline import overall_risk, process, results_path
 from vapt_pipeline.queue import Queue
 from vapt_pipeline.sandbox import WorkerSandbox
 
@@ -110,6 +113,69 @@ def test_out_of_time_keeps_the_session(tmp_path, origin, monkeypatch):
         assert st["timed_out"] is True and st["ok"] is False and st["session"]["turns"] == 2
         session = results_path(s, urls.parse("acme/widget")) / stage / "session.jsonl.gz"
         assert len(gzip.open(session, "rt").read().splitlines()) == 4
+
+
+@pytest.mark.parametrize("router_up", [True, False])
+def test_model_router(tmp_path, origin, monkeypatch, router_up):
+    for k in ("LANGFUSE_HOST", "LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
+        monkeypatch.delenv(k, raising=False)
+
+    class Health(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200 if self.path == "/healthz" else 404)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Health)
+    router = f"http://127.0.0.1:{server.server_port}"
+    if router_up:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    else:
+        server.server_close()  # nothing listens on the port any more
+    monkeypatch.setenv("VAPT_MODEL_ROUTER", router + "/")
+    s = _settings(tmp_path, monkeypatch)
+    s.provider = "ours"
+    s.loop_agent_dir.mkdir()
+    shared = json.dumps({"providers": [{"id": "ours", "baseUrl": "http://model/v1"}, {"id": "other", "baseUrl": "http://other/v1"}]})
+    for f in ("settings.json", "models.json"):
+        (s.loop_agent_dir / f).write_text(shared)
+    q = Queue(s.queue_url)
+    q.add_many([urls.parse("acme/widget")])
+    try:
+        assert process(q.claim("host-w00", 100), _sandbox(s, origin), tracing.Tracer(s), s).status == "done"
+    finally:
+        if router_up:
+            server.shutdown()
+            server.server_close()
+
+    calls = [json.loads(l) for l in (tmp_path / "loop_calls.jsonl").read_text().splitlines()]
+    seen = []
+    for c in calls:
+        urls_in = [[p["baseUrl"] for p in c[f]["providers"]] for f in ("settings", "models")]
+        assert urls_in[0] == urls_in[1] and urls_in[0][1] == "http://other/v1"
+        seen.append(urls_in[0][0])
+    if router_up:
+        assert all(re.fullmatch(re.escape(router) + r"/r/acme_widget-[0-9a-f]{12}/v1", u) for u in seen)
+        assert len(set(seen)) == 2, "one key per run"
+    else:
+        assert seen == ["http://model/v1"] * 2
+    assert (s.loop_agent_dir / "models.json").read_text() == shared, "the shared config must not change"
+
+
+@pytest.mark.parametrize("summary, level", [
+    ({"overall_risk": "high"}, "HIGH"),
+    ({"overall_risk": "Low-Medium. The library is tiny."}, "MEDIUM"),
+    ({"overall_risk": "Medium (moderate). No critical issues."}, "MEDIUM"),
+    ({"overall_risk": "None. The code is non-compiling satire."}, "NONE"),
+    ({"overall_risk": None, "by_severity": {"high": 1, "low": 3}}, "HIGH"),
+    ({"overall_risk": "unclear", "by_severity": {"critical": 0, "medium": 1}}, "MEDIUM"),
+    ({"overall_risk": None, "by_severity": {}}, "NOT_RATED"),
+    ({}, "NOT_RATED"),
+])
+def test_overall_risk_is_always_one_level(summary, level):
+    assert overall_risk(summary)[0] == level
 
 
 def test_permanent_clone_failure_is_skipped(tmp_path, origin, monkeypatch):
