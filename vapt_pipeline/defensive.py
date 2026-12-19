@@ -106,6 +106,7 @@ def run_stage(
         **trace_env,
     })
     cache_loop = sandbox.cache / "loop"
+    earlier_dbs = set(session_capture.find_dbs(cache_loop, since=0))
     t0 = time.time()
     stdout_p, stderr_p = out_dir / "stdout.log", out_dir / "stderr.log"
     timed_out = False
@@ -134,7 +135,8 @@ def run_stage(
         artifacts = copy_artifacts(run_dir, out_dir / "run", settings.max_artifact_bytes)
 
     session = session_capture.export(
-        cache_loop, since=t0, out=(out_dir / "session.jsonl.gz") if settings.save_sessions else None
+        cache_loop, since=t0, out=(out_dir / "session.jsonl.gz") if settings.save_sessions else None,
+        exclude=earlier_dbs,
     )
     return StageResult(
         stage=stage, exit_code=code, timed_out=timed_out, secs=secs, loop_trace_id=m[-1] if m else None,

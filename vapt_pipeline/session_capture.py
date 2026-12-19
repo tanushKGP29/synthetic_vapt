@@ -2,15 +2,17 @@
 
 loop-defensive's headless mode points Loop at
 `$HOME/.cache/defensive/loop/<workflow>-<ts>/sessions/sessions.db`. Each worker has
-its own HOME and the dir is wiped per job, so every session found there belongs
-to the stage that just ran. We export the raw entries (lossless: thinking,
-tool calls, tool results, usage) plus a summary used for Langfuse metadata.
+its own HOME and the dir is wiped per job; the caller excludes the databases that
+were there before the stage, so every session left belongs to the stage that just
+ran. We export the raw entries (lossless: thinking, tool calls, tool results, usage)
+plus a summary used for Langfuse metadata.
 """
 from __future__ import annotations
 
 import gzip
 import json
 import sqlite3
+from collections.abc import Collection
 from pathlib import Path
 
 
@@ -69,13 +71,19 @@ def summarize(payloads: list[dict]) -> dict:
     }
 
 
-def export(cache_loop_dir: Path, since: float, out: Path | None) -> dict:
-    """Write all sessions' raw entries to `out` (jsonl.gz) and return a summary."""
+def export(cache_loop_dir: Path, since: float, out: Path | None, exclude: Collection[Path] = ()) -> dict:
+    """Write all sessions' raw entries to `out` (jsonl.gz) and return a summary.
+
+    `exclude`: databases of earlier stages, which `since` alone can't tell apart when
+    one stage ends within a second of the next one's start.
+    """
     payloads: list[dict] = []
     session_ids: list[str] = []
     fh = gzip.open(out, "wt", encoding="utf-8") if out else None
     try:
         for db in find_dbs(cache_loop_dir, since):
+            if db in exclude:
+                continue
             try:
                 rows = _rows(db)
             except sqlite3.Error as e:
