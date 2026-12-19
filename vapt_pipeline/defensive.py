@@ -16,6 +16,8 @@ from .sandbox import WorkerSandbox, kill_group
 from .urls import Repo
 
 SHIM = Path(__file__).parent / "bin" / "loop-trace-shim"
+# Loop ends itself this long before loop-defensive would kill it, so its session and trace are saved.
+BUDGET_GRACE_S = 120
 TRACE_ID_RE = re.compile(r"^loop-trace-id: ([0-9a-f]{32})\s*$", re.M)
 
 # Where each workflow writes: $DEFENSIVE_RUNS/<subdir>/<slug>/<run_id>/
@@ -100,6 +102,7 @@ def run_stage(
     env = sandbox.env(job_dir, {
         "DEFENSIVE_LOOP_BIN": str(SHIM),
         "VAPT_REAL_LOOP_BIN": settings.loop_bin,
+        "VAPT_RUN_BUDGET_MS": str(run_budget_ms(settings.stage_timeout(stage))),
         **trace_env,
     })
     cache_loop = sandbox.cache / "loop"
@@ -117,7 +120,7 @@ def run_stage(
             code = proc.returncode
     secs = time.time() - t0
     stdout, stderr = stdout_p.read_text(errors="replace"), stderr_p.read_text(errors="replace")
-    if "timed out after" in stderr:
+    if "timed out after" in stderr or "run_budget timeout after" in stderr:
         timed_out = True
     m = TRACE_ID_RE.findall(stderr)
 
@@ -138,6 +141,11 @@ def run_stage(
         run_dir=run_dir, report=report, session=session, artifacts=artifacts,
         stdout_tail=stdout[-4000:], stderr_tail=stderr[-4000:],
     )
+
+
+def run_budget_ms(stage_timeout: int) -> int:
+    """Loop's own time budget for a stage; at least 80% of it, for very short timeouts."""
+    return int(max(stage_timeout - BUDGET_GRACE_S, stage_timeout * 0.8) * 1000)
 
 
 def latest_run_dir(base: Path) -> Path | None:

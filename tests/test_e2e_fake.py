@@ -87,10 +87,29 @@ def test_e2e_without_langfuse(tmp_path, origin, monkeypatch):
     a = calls[0]["argv"]
     assert a[a.index("--trace-session") + 1] == "test-run:acme/widget"
     assert "stage:patch" in a and "repo=acme/widget" in a and calls[0]["traceparent"] is None
+    # Loop stops itself before the stage timeout, and keeps the rest of its settings
+    assert calls[0]["settings"] == {"defaultModel": "GLM-5.3", "timeouts": {"runBudgetMs": (s.patch_timeout - 120) * 1000}}
     # cleanup: job dir, clone and Loop configs gone
     assert not sb.job_dir(job.id).exists() and not sb.bare_path(urls.parse("acme/widget")).exists()
     assert not (sb.cache / "loop").exists()
     assert q.counts() == {"done": 1}
+
+
+def test_out_of_time_keeps_the_session(tmp_path, origin, monkeypatch):
+    for k in ("LANGFUSE_HOST", "LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("FAKE_LOOP_OUT_OF_TIME", "1")
+    s = _settings(tmp_path, monkeypatch)
+    q = Queue(s.queue_url)
+    q.add_many([urls.parse("acme/widget")])
+    out = process(q.claim("host-w00", 100), _sandbox(s, origin), tracing.Tracer(s), s)
+
+    assert out.status == "done"
+    for stage in ("patch", "audit"):
+        st = out.result["stages"][stage]
+        assert st["timed_out"] is True and st["ok"] is False and st["session"]["turns"] == 2
+        session = results_path(s, urls.parse("acme/widget")) / stage / "session.jsonl.gz"
+        assert len(gzip.open(session, "rt").read().splitlines()) == 4
 
 
 def test_permanent_clone_failure_is_skipped(tmp_path, origin, monkeypatch):

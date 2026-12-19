@@ -7,9 +7,10 @@ if sys.argv[1:] == ["--help"]:
     print("  --print <PRINT>\n  --cwd <CWD>\n  --no-web\n  --trace-session <S>\n  --trace-tag <T>\n  --trace-parent <P>")
     sys.exit(0)
 rec = Path(os.environ["FAKE_LOOP_RECORD"])
+settings = json.loads((Path(os.environ["LOOP_CODING_AGENT_DIR"]) / "settings.json").read_text())
 with rec.open("a") as fh:
     fh.write(json.dumps({"argv": sys.argv[1:], "traceparent": os.environ.get("TRACEPARENT"),
-                         "langfuse_host": os.environ.get("LANGFUSE_HOST")}) + "\n")
+                         "langfuse_host": os.environ.get("LANGFUSE_HOST"), "settings": settings}) + "\n")
 
 cwd = sys.argv[sys.argv.index("--cwd") + 1]
 db = Path(os.environ["LOOP_CODING_AGENT_SESSION_DIR"]) / "sessions.db"
@@ -32,4 +33,7 @@ for i, e in enumerate(entries):
 con.commit()
 con.close()
 print("loop-trace-id: " + "ab" * 16, file=sys.stderr)
+if os.environ.get("FAKE_LOOP_OUT_OF_TIME"):  # what loop prints when its run budget ends the turn
+    print(f"loop: run_budget timeout after {settings['timeouts']['runBudgetMs']}ms", file=sys.stderr)
+    sys.exit(1)
 print("final answer")

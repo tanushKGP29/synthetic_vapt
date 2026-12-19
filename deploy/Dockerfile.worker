@@ -9,6 +9,9 @@ ARG LOOP_REF=feat/defensive-rust
 RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler cmake clang && rm -rf /var/lib/apt/lists/*
 RUN git clone --depth 1 -b "$LOOP_REF" "$LOOP_REPO" /src
 WORKDIR /src
+# Fixes not in the fork yet; `git apply` fails the build if the branch moves past them.
+COPY deploy/loop-patches /loop-patches
+RUN git apply --verbose /loop-patches/*.patch
 # default features include `telemetry` (Langfuse export + --trace-* flags)
 RUN cargo build --release -p loop-cli -p loop-defensive \
  && install -m755 target/release/loop target/release/loop-defensive /usr/local/bin/ \

@@ -1,0 +1,68 @@
+diff --git a/crates/loop-agent/src/native_backend.rs b/crates/loop-agent/src/native_backend.rs
+index 6014b18..4630cfb 100644
+--- a/crates/loop-agent/src/native_backend.rs
++++ b/crates/loop-agent/src/native_backend.rs
+@@ -1081,6 +1081,8 @@ impl AgentBackend for NativeBackend {
+         let turns_before = self.stream.lock().mapper.turns_started();
+         let config = Arc::clone(&self.config);
+         let hold = TurnHold::start(instance.clone(), Arc::clone(&stream), Arc::clone(&config));
++        // A spawned task has no current span: carry the caller's over.
++        let span = tracing::Span::current();
+         tokio::spawn(async move {
+             let on_written = Arc::clone(&hold);
+             let (counted, count_instance, count_stream, count_config) = (
+@@ -1106,7 +1108,11 @@ impl AgentBackend for NativeBackend {
+                     announce(&count_instance, &count_stream, update);
+                 }
+             });
+-            let result = harness.prompt_then_written(input, written).await;
++            let result = tracing::Instrument::instrument(
++                harness.prompt_then_written(input, written),
++                span,
++            )
++            .await;
+             let rejected_busy = matches!(result, Err(AgentHarnessError::Busy));
+             // A run that returned a message already ended its turn on the
+             // stream, even when the message is an error.
+diff --git a/crates/loop-runtime/Cargo.toml b/crates/loop-runtime/Cargo.toml
+index 643f634..2db9c8b 100644
+--- a/crates/loop-runtime/Cargo.toml
++++ b/crates/loop-runtime/Cargo.toml
+@@ -27,6 +27,7 @@ serde_json.workspace = true
+ sha2.workspace = true
+ thiserror.workspace = true
+ tokio.workspace = true
++tracing.workspace = true
+ 
+ [dev-dependencies]
+ anyhow.workspace = true
+diff --git a/crates/loop-runtime/src/runtime.rs b/crates/loop-runtime/src/runtime.rs
+index 4b6f1c1..45cfcd5 100644
+--- a/crates/loop-runtime/src/runtime.rs
++++ b/crates/loop-runtime/src/runtime.rs
+@@ -33,6 +33,7 @@ use tokio::sync::{
+     broadcast, mpsc, oneshot, watch, Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore,
+ };
+ use tokio::task::{AbortHandle, JoinHandle};
++use tracing::Instrument;
+ 
+ /// Admission limits. Active turns queue when all permits are occupied.
+ #[derive(Debug, Clone, Copy)]
+@@ -1975,6 +1976,9 @@ impl AgentBackend for Runtime {
+         live.turn_epoch
+             .store(*cancelled.borrow(), Ordering::Release);
+         let task_live = Arc::clone(&live);
++        // A spawned task has no current span: carry the caller's over, so the run
++        // nests under it (print mode's root, and through it TRACEPARENT).
++        let span = tracing::Span::current();
+         let task = tokio::spawn(async move {
+             let live = task_live;
+             // `prompt_sent` committed, and the backend has not taken the
+@@ -2024,6 +2028,7 @@ impl AgentBackend for Runtime {
+                     outcome
+                 })
+             }
++            .instrument(span)
+             .await;
+             if unsettled {
+                 // Before `busy` clears, so it precedes the next prompt.

@@ -35,14 +35,14 @@ jobs:
           load: true
           provenance: false
           tags: |
-            ${{ env.IMAGE }}:v1
+            ${{ env.IMAGE }}:v2
             ${{ env.IMAGE }}:${{ github.sha }}
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Check the agent has the flags the pipeline needs
         run: |
-          docker run --rm --entrypoint bash "$IMAGE:v1" -euc '
+          docker run --rm --entrypoint bash "$IMAGE:v2" -euc '
             echo "loop commit: $(cat /usr/local/share/loop-commit)"
             loop --version; loop-defensive --version; podman --version
             loop --help > /tmp/help
@@ -50,4 +50,4 @@ jobs:
             grep -q -- --no-web /tmp/help
             vapt --help > /dev/null'
       - name: Push
-        run: docker push "$IMAGE:v1" && docker push "$IMAGE:${{ github.sha }}"
+        run: docker push "$IMAGE:v2" && docker push "$IMAGE:${{ github.sha }}"

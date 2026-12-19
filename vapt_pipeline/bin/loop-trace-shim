@@ -5,7 +5,23 @@
 # --trace-* flags. This shim adds them from VAPT_TRACE_* env vars, then execs
 # the real loop, so every Loop trace carries the repo's Langfuse session id,
 # tags and metadata. TRACEPARENT (inherited) nests it under the pipeline span.
+#
+# It also sets Loop's own run budget (VAPT_RUN_BUDGET_MS) in the config dir
+# loop-defensive wrote for this run. Loop saves the session only when the turn
+# ends, so a run that is killed from outside loses it.
 set -euo pipefail
+
+if [[ -n "${VAPT_RUN_BUDGET_MS:-}" && -f "${LOOP_CODING_AGENT_DIR:-}/settings.json" ]]; then
+  python3 - "$LOOP_CODING_AGENT_DIR/settings.json" "$VAPT_RUN_BUDGET_MS" <<'PY'
+import json, sys
+path, budget = sys.argv[1], int(sys.argv[2])
+with open(path) as fh:
+    settings = json.load(fh)
+settings.setdefault("timeouts", {})["runBudgetMs"] = budget
+with open(path, "w") as fh:
+    json.dump(settings, fh, indent=2)
+PY
+fi
 
 real="${VAPT_REAL_LOOP_BIN:?VAPT_REAL_LOOP_BIN is not set}"
 # Loop builds without the telemetry feature (or older releases) reject --trace-*; run them unlabelled.
