@@ -93,7 +93,10 @@ class WorkerSandbox:
         )
         if r.returncode != 0:
             err = (r.stderr or "").strip()[-800:]
-            permanent = bool(re.search(r"not found|Repository not found|could not read Username|access denied|DMCA|disabled", err, re.I))
+            # A blobless clone that takes longer than the timeout is a huge history: retrying won't help.
+            permanent = r.returncode == 124 or bool(
+                re.search(r"not found|Repository not found|could not read Username|access denied|DMCA|disabled", err, re.I)
+            )
             shutil.rmtree(dst, ignore_errors=True)
             raise CloneError(f"git clone failed: {err or r.returncode}", permanent=permanent)
         ref = repo.ref or "HEAD"
@@ -103,7 +106,12 @@ class WorkerSandbox:
         branch = _run(["git", "symbolic-ref", "--short", "HEAD"], cwd=dst, env=env, timeout=60).stdout.strip()
         # Size of the tree at HEAD (blobs are fetched lazily, so ask for sizes, not content).
         size = _tree_bytes(dst, sha.stdout.strip(), env)
-        if size is not None and size > self.settings.max_repo_mb * 1024 * 1024:
+        if size is None:
+            # ls-tree -l fetches every blob's size; when that can't finish, the tree is too big to
+            # check, and such repos (game engines, kernels) fill the worker's disk. Skip, don't guess.
+            shutil.rmtree(dst, ignore_errors=True)
+            raise CloneError("repo tree size could not be measured in time (too many files)", permanent=True)
+        if size > self.settings.max_repo_mb * 1024 * 1024:
             raise CloneError(f"repo tree is {size // (1024 * 1024)} MB > VAPT_MAX_REPO_MB={self.settings.max_repo_mb}", permanent=True)
         return {"sha": sha.stdout.strip(), "default_branch": branch, "tree_bytes": size, "secs": round(time.time() - t0, 2)}
 
@@ -125,7 +133,28 @@ def _run(argv: list[str], *, env: dict, timeout: int, cwd: Path | None = None) -
         return subprocess.CompletedProcess(argv, 124, "", f"timed out after {timeout}s")
 
 
-def _tree_bytes(bare: Path, sha: str, env: dict) -> int | None:
+def _tree_bytes(bare: Path, sha: str, env: dict, fetch_timeout: int = 300) -> int | None:
+    """Total size of the files at `sha`, or None when it can't be measured in time.
+
+    In a blobless clone `ls-tree -l` fetches each missing blob on its own, one round trip per
+    file, so a repo with a few thousand files never finished. Fetch the tree's blobs in one
+    batch first (the agent checks them out anyway); then `ls-tree -l` is local.
+    """
+    names = _run(["git", "ls-tree", "-r", "--full-tree", sha], cwd=bare, env=env, timeout=120)
+    if names.returncode != 0:
+        return None
+    blobs = [p[2] for p in (line.split(None, 3) for line in names.stdout.splitlines()) if len(p) >= 3 and p[1] == "blob"]
+    if blobs:
+        try:
+            fetch = subprocess.run(
+                ["git", "-c", "fetch.negotiationAlgorithm=noop", "fetch", "origin", "--no-tags", "--no-write-fetch-head",
+                 "--recurse-submodules=no", "--filter=blob:none", "--stdin"],
+                cwd=bare, env=env, input=("\n".join(blobs) + "\n").encode(), capture_output=True, timeout=fetch_timeout,
+            )
+        except subprocess.TimeoutExpired:
+            return None
+        if fetch.returncode != 0:
+            return None
     r = _run(["git", "ls-tree", "-r", "-l", "--full-tree", sha], cwd=bare, env=env, timeout=120)
     if r.returncode != 0:
         return None

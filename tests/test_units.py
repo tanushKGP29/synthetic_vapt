@@ -7,7 +7,9 @@ import pytest
 
 from vapt_pipeline import session_capture, urls
 from vapt_pipeline.queue import Queue
-from vapt_pipeline.sandbox import image_component, task_slug
+import subprocess
+
+from vapt_pipeline.sandbox import _tree_bytes, image_component, task_slug
 
 
 @pytest.mark.parametrize("raw,key,ref", [
@@ -108,3 +110,28 @@ def test_dotenv_inline_comments(tmp_path, monkeypatch):
 
     assert os.environ["A_X"] == "https://h.example" and os.environ["B_X"] == "q # kept"
     assert "C_X" not in os.environ and os.environ["D_X"] == "plain"
+
+
+def test_tree_bytes_fetches_blobs_in_one_batch(tmp_path):
+    """A blobless clone measures its tree; a repo whose blobs can't be fetched is unmeasurable (skipped)."""
+    src = tmp_path / "src"
+    src.mkdir()
+    git = lambda *a, cwd=src: subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True)
+    git("init", "-q")
+    for i in range(40):
+        (src / f"f{i}.txt").write_text("x" * (100 + i))
+    git("add", ".")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c")
+    git("config", "uploadpack.allowFilter", "true")
+    git("config", "uploadpack.allowAnySHA1InWant", "true")
+    bare = tmp_path / "bare"
+    git("clone", "--bare", "--filter=blob:none", "-q", f"file://{src.as_posix()}", str(bare), cwd=tmp_path)
+    sha = git("rev-parse", "HEAD", cwd=bare).stdout.strip()
+    import os
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    assert _tree_bytes(bare, sha, env) == sum(100 + i for i in range(40))
+    # Origin gone: the blobs can't be fetched, so the size is unknown rather than guessed.
+    bare2 = tmp_path / "bare2"
+    git("clone", "--bare", "--filter=blob:none", "-q", f"file://{src.as_posix()}", str(bare2), cwd=tmp_path)
+    git("remote", "set-url", "origin", f"file://{(tmp_path / 'gone').as_posix()}", cwd=bare2)
+    assert _tree_bytes(bare2, sha, env) is None
