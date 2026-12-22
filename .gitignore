@@ -8,3 +8,6 @@ __pycache__/
 .venv/
 .pytest_cache/
 deploy/k8s/00-secrets.yaml
+
+# local clone of the loop fork (build it separately, see README)
+loop/

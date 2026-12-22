@@ -84,6 +84,10 @@ def test_e2e_without_langfuse(tmp_path, origin, monkeypatch):
     assert not list(res.rglob("baseline")), "source trees must not be copied"
     lines = gzip.open(res / "patch/session.jsonl.gz", "rt").read().splitlines()
     assert len(lines) == 4 and json.loads(lines[1])["entry"]["message"]["content"][0]["type"] == "thinking"
+    ev = [json.loads(l) for l in (res / "patch/transcript.jsonl").read_text().splitlines()]
+    assert [e["type"] for e in ev] == ["user", "reasoning", "tool_call", "tool_result", "response"]
+    assert ev[1]["text"] == "plan the audit" and ev[1]["usage"]["input"] == 100 and ev[1]["stage"] == "patch"
+    assert ev[2]["tool"] == "mcp__defensive__prepare_task" and ev[3]["call_id"] is None and ev[4]["turn"] == 2
 
     # shim forwarded labels; no Langfuse -> no TRACEPARENT
     calls = [json.loads(l) for l in (tmp_path / "loop_calls.jsonl").read_text().splitlines()]
@@ -239,3 +243,31 @@ def test_e2e_langfuse_trace_tree(tmp_path, origin, monkeypatch):
     assert by_name["audit_findings"] == 2.0 and by_name["audit_high_critical"] == 1.0
     assert by_name["audit_overall_risk"] == "HIGH" and by_name["pipeline_status"] == "done"
     assert all(sc["trace_id"] == trace_hex for sc in scores)
+
+
+def test_stage_retried_after_model_error(tmp_path, origin, monkeypatch):
+    for k in ("LANGFUSE_HOST", "LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    s = _settings(tmp_path, monkeypatch)
+    s.stages = ("patch",)
+    s.loop_agent_dir.mkdir(parents=True)
+    (s.loop_agent_dir / "settings.json").write_text('{"defaultModel": "GLM-5.3", "responseHeaderTimeoutMs": 60000}')
+    (s.loop_agent_dir / "auth.json").write_text("{}")
+    monkeypatch.setenv("FAKE_LOOP_FAIL_ONCE", str(tmp_path / "failed-once"))
+    q = Queue(s.queue_url)
+    q.add_many([urls.parse("acme/widget")])
+    job = q.claim("w", 100)
+    sb = _sandbox(s, origin)
+
+    out = process(job, sb, tracing.Tracer(s), s)
+    p = out.result["stages"]["patch"]
+    assert out.status == "done" and p["try"] == 2 and p["verified"] is True and p["model_error"] is False
+    res = results_path(s, urls.parse("acme/widget"))
+    first = res / "patch.try1"
+    assert "timed out waiting for model response" in (first / "stderr.log").read_text()
+    assert (first / "transcript.jsonl").is_file() and (res / "patch/transcript.jsonl").is_file()
+    # the worker's Loop config raises the timeout and links the user's auth, without touching the user's file
+    cfg = json.loads((sb.loop_agent_dir / "settings.json").read_text())
+    assert cfg["responseHeaderTimeoutMs"] == s.response_timeout_ms and cfg["defaultModel"] == "GLM-5.3"
+    assert (sb.loop_agent_dir / "auth.json").is_symlink()
+    assert json.loads((s.loop_agent_dir / "settings.json").read_text())["responseHeaderTimeoutMs"] == 60000

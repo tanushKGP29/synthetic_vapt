@@ -6,6 +6,7 @@
   vapt status                         counts by status
   vapt requeue [--status failed]      put failed (or other) jobs back to pending
   vapt export out.jsonl               one line per finished repo (summary + trace id)
+  vapt judge [results dirs]           LLM-grade saved stage outputs + workflows (judge.json, Langfuse scores)
 """
 from __future__ import annotations
 
@@ -90,6 +91,68 @@ def cmd_export(a: argparse.Namespace, s: Settings) -> int:
     return 0
 
 
+def cmd_judge(a: argparse.Namespace, s: Settings) -> int:
+    """Grade saved results with the LLM judge: writes <stage>/judge.json, updates job.json, scores the Langfuse trace."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from . import judge
+    from .tracing import Tracer
+
+    if a.model:
+        s.judge_model = a.model
+    try:
+        client = judge.Client(judge.resolve_endpoint(s), s.judge_timeout, s.judge_max_tokens)
+    except judge.JudgeError as e:
+        print(f"judge: {e}", file=sys.stderr)
+        return 2
+    print(f"judge: {client.ep.model} via {client.ep.provider} ({client.ep.base_url})", file=sys.stderr)
+    tracer = Tracer(s) if not a.no_langfuse else None
+
+    roots = [Path(p) for p in a.paths] or [s.results_dir]
+    jobs = sorted({p.parent for r in roots for p in ([r / "job.json"] if (r / "job.json").is_file() else r.rglob("job.json"))})
+    if not jobs:
+        print("no results found (looked for job.json under " + ", ".join(map(str, roots)) + ")", file=sys.stderr)
+        return 1
+
+    def one(d: Path) -> list[str]:
+        job = json.loads((d / "job.json").read_text())
+        stages = job.get("stages") or {}
+        targets = [(st, d / st, stages.get(st)) for st in ("patch", "audit")
+                   if (not a.stage or st in a.stage) and (d / st).is_dir()]
+        if a.include_tries:
+            targets += [(p.name.split(".")[0], p, None) for p in sorted(d.glob("*.try*"))
+                        if p.is_dir() and (not a.stage or p.name.split(".")[0] in a.stage)]
+        lines = []
+        for st, sd, summary in targets:
+            if (sd / "judge.json").is_file() and not a.force:
+                j = json.loads((sd / "judge.json").read_text())
+                lines.append(_judge_line(job, sd.name, j, "cached"))
+                continue
+            j = judge.judge_stage(client, sd, st, summary, s.judge_max_chars)
+            if summary is not None:
+                summary["judge"] = judge.short(j)
+            if tracer:
+                judge.record(tracer, job.get("trace_id"), sd.name.replace(".", "_"), j)
+            lines.append(_judge_line(job, sd.name, j))
+        (d / "job.json").write_text(json.dumps(job, indent=2, default=str))
+        return lines
+
+    with ThreadPoolExecutor(max(1, a.concurrency)) as ex:
+        for lines in ex.map(one, jobs):
+            for line in lines:
+                print(line, flush=True)
+    if tracer:
+        tracer.flush()
+    return 0
+
+
+def _judge_line(job: dict, stage: str, j: dict, note: str = "") -> str:
+    if j.get("error"):
+        return f"{job.get('repo', '?'):40} {stage:11} ERROR  {j['error'][:120]}"
+    return (f"{job.get('repo', '?'):40} {stage:11} {str(j.get('verdict')).upper():7} overall={j.get('overall')} "
+            f"{'(' + note + ') ' if note else ''}{(j.get('summary') or '')[:140]}")
+
+
 def cmd_doctor(a: argparse.Namespace, s: Settings) -> int:
     ok = True
 
@@ -130,6 +193,18 @@ def cmd_doctor(a: argparse.Namespace, s: Settings) -> int:
               f"provider={s.provider or cfg.get('defaultProvider') or 'soket (loop-defensive default)'}")
     check("auth.json (or provider keys in env)", (s.loop_agent_dir / "auth.json").is_file() or any(
         os.environ.get(k) for k in ("SOKET_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY")))
+
+    print("judge")
+    if s.judge:
+        from . import judge
+
+        try:
+            ep = judge.resolve_endpoint(s)
+            check("endpoint", True, f"{ep.model} via {ep.provider} ({ep.base_url})")
+        except judge.JudgeError as e:
+            check("endpoint", False, str(e))
+    else:
+        print("  [--] disabled (VAPT_JUDGE=0)")
 
     print("langfuse")
     if langfuse_configured():
@@ -178,6 +253,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("out")
     p.add_argument("--status", nargs="+", default=["done"])
     p.set_defaults(fn=cmd_export)
+
+    p = sub.add_parser("judge", help="grade saved results with the LLM judge")
+    p.add_argument("paths", nargs="*", help="results dirs (default: all under data/results)")
+    p.add_argument("--stage", nargs="+", choices=["patch", "audit"], default=None)
+    p.add_argument("--include-tries", action="store_true", help="also grade <stage>.tryN dirs killed by model errors")
+    p.add_argument("--force", action="store_true", help="re-grade stages that already have judge.json")
+    p.add_argument("--model", default=None, help="judge model (default: VAPT_JUDGE_MODEL, else the agent's model)")
+    p.add_argument("-c", "--concurrency", type=int, default=2)
+    p.add_argument("--no-langfuse", action="store_true")
+    p.set_defaults(fn=cmd_judge)
 
     p = sub.add_parser("doctor")
     p.set_defaults(fn=cmd_doctor)

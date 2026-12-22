@@ -38,4 +38,9 @@ print("loop-trace-id: " + "ab" * 16, file=sys.stderr)
 if os.environ.get("FAKE_LOOP_OUT_OF_TIME"):  # what loop prints when its run budget ends the turn
     print(f"loop: run_budget timeout after {settings['timeouts']['runBudgetMs']}ms", file=sys.stderr)
     sys.exit(1)
+marker = os.environ.get("FAKE_LOOP_FAIL_ONCE")
+if marker and not Path(marker).exists():
+    Path(marker).write_text("failed once")
+    print("loop: timed out waiting for model response (60s); set responseHeaderTimeoutMs to 0 for long-running waits", file=sys.stderr)
+    sys.exit(1)
 print("final answer")

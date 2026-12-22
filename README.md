@@ -6,7 +6,9 @@ Ingest a list of GitHub repo URLs (built for ~1M), and for each repo:
 2. run **`/patch`** — find the most severe reachable vuln, reproduce it with a failing test, fix it, grade the fix,
 3. run **`/audit`** — review the repo for vulnerabilities and write a corroborated findings report,
 4. **capture everything**: Loop's full reasoning trace (thinking, every tool call and result, token usage)
-   goes to **Langfuse**, nested under one trace per repo, plus scores and a local copy of reports, patches and sessions.
+   goes to **Langfuse**, nested under one trace per repo, plus scores and a local copy of reports, patches and sessions,
+5. **judge** each stage with an LLM (same endpoint and model as the agent by default): it grades the output files
+   *and* the workflow from the transcript, and writes `judge.json` plus Langfuse scores.
 
 The agent is [`loop`](https://github.com/saravanan-soket/loop/tree/feat/defensive-rust) with the
 `loop-defensive` crate from the `feat/defensive-rust` branch. The pipeline drives its headless CLI
@@ -39,10 +41,14 @@ vapt.repo                         agent   input: url, stages     output: clone +
 │   └── loop.print                ← Loop's own spans, joined via TRACEPARENT
 │       └── loop.run → turns → generations (prompt, reasoning, usage, cost)
 │                            → tool calls  mcp__defensive__prepare_task / bash / grade_patch / …
-└── vapt.audit                    chain
-    └── loop.print → … mcp__defensive-audit__run_analyzer / submit_finding / …
+├── vapt.audit                    chain
+│   └── loop.print → … mcp__defensive-audit__run_analyzer / submit_finding / …
+├── vapt.judge.patch              generation   model, usage; output: verdict, scores, issues; metadata: judge reasoning
+└── vapt.judge.audit              generation
 scores: patch_status, patch_verified, patch_turns, audit_status, audit_findings,
-        audit_high_critical, audit_overall_risk, audit_turns, pipeline_status
+        audit_high_critical, audit_overall_risk, audit_turns, pipeline_status,
+        judge_<stage>_verdict (PASS|PARTIAL|FAIL|ERROR), judge_<stage>_overall (1-5),
+        judge_<stage>_<dimension> (1-5), judge_<stage>_usable
 tags:   <VAPT_RUN_NAME>, vapt, stage:patch|stage:audit        environment: VAPT_TRACE_ENV
 ```
 
@@ -50,8 +56,9 @@ How the join works: Loop reads `LANGFUSE_HOST/_PUBLIC_KEY/_SECRET_KEY` and `TRAC
 `loop-defensive` starts `$DEFENSIVE_LOOP_BIN`, which the pipeline points at
 [`loop-trace-shim`](vapt_pipeline/bin/loop-trace-shim). The shim adds `--trace-session/--trace-tag/--trace-metadata`
 and execs the real `loop`. The pipeline sets `TRACEPARENT` to the `vapt.patch`/`vapt.audit` span, so Loop's
-`loop.print` root becomes that span's child. Trace ids are deterministic
-(`create_trace_id(seed=run:repo:attempt)`) and are stored in the queue as each job starts.
+`loop.print` root becomes that span's child. Each attempt gets a fresh trace id, stored in the queue and
+`job.json` as the job starts. A stage that dies on a model/transport error is re-run (`VAPT_STAGE_RETRIES`), and
+each try shows up as its own `vapt.<stage>` span.
 
 ## Local quickstart
 
@@ -81,6 +88,35 @@ vapt requeue --status failed
 Use the `loop` built from the fork, not a released `loop` already on your `PATH`. Older releases (for example
 0.3.2) have no `--trace-*`/`--no-web` flags, which `loop-defensive` and the shim need. `vapt doctor` flags this.
 
+## LLM judge
+
+After the stages, the pipeline sends each stage's evidence to the model endpoint and asks for a strict review. The
+evidence is the task instructions, `report.md`/`report.json`, the stage records, `candidate.patch`, `agent_tests.patch`
+and `grade.json` (patch) or the submitted findings (audit), the stage summary, the stderr tail, and a condensed
+transcript with one line per reasoning step, tool call and result. All of it is capped at `VAPT_JUDGE_MAX_CHARS`,
+keeping the head and the tail, because the tail is where a run succeeds or breaks.
+
+| stage | dimensions (1-5, or null when the evidence can't tell) |
+|---|---|
+| patch | vulnerability_validity, reproduction, fix_correctness, fix_quality, workflow_adherence, tool_use_efficiency, report_faithfulness |
+| audit | finding_validity, evidence_quality, severity_calibration, coverage, workflow_adherence, tool_use_efficiency, report_faithfulness |
+
+Besides the scores, the judge returns `verdict` (pass/partial/fail), `overall`, `completed`, `failure_point`,
+`issues[]`, `findings_review[]` (likely_true/plausible/likely_false/unverifiable per claimed vuln),
+`usable_as_training_data` and a `summary`. The full review is saved to `<stage>/judge.json`, and the headline goes
+into `job.json`, the queue row, `vapt export` and the Langfuse scores.
+
+The endpoint comes from Loop's own config (`defaultModel`/`defaultProvider`, `models-store.json` baseUrl,
+`auth.json` key), so it is the same server the agent uses. Override with `VAPT_JUDGE_MODEL`, `VAPT_JUDGE_PROVIDER`,
+`VAPT_JUDGE_BASE_URL` and `VAPT_JUDGE_API_KEY`, or switch the judge off with `VAPT_JUDGE=0`. A judge failure never
+fails the job; it is recorded as `judge.error` and the score `judge_<stage>_verdict=ERROR`.
+
+```bash
+vapt judge                                   # grade every saved result that has no judge.json yet
+vapt judge data/results/64/p-e-w__heretic --include-tries --force   # one repo, incl. tries killed by model errors
+vapt judge --stage audit --model some-other-model -c 4
+```
+
 ## Cluster (k8s)
 
 [`deploy/`](deploy/) follows the same pattern as `synthetic_data_gen/run/k8s`: an Indexed Job with secrets
@@ -103,10 +139,18 @@ kubectl apply -f deploy/k8s/30-workers.yaml          # scale with parallelism / 
 results/<sha1(repo)[:2]>/<owner>__<name>/
   job.json                         status, clone sha, per-stage summary, trace id
   patch/  run/report.md report.json attempt-*/candidate.patch agent_tests.patch grade.json NN_stage.json
-          session.jsonl.gz         every Loop session entry (lossless: thinking, tool calls, results, usage)
+          transcript.jsonl         one event per line: user | reasoning | response | tool_call | tool_result
+          judge.json               LLM judge: verdict, overall, per-dimension scores, issues, findings_review, reasoning
+          session.jsonl.gz         every Loop session entry, raw (lossless)
           stdout.log stderr.log
-  audit/  run/report.md report.json findings.json …  session.jsonl.gz  stdout.log stderr.log
+  patch.try1/                      a try killed by a model/transport error (same layout), if any
+  audit/  run/report.md report.json findings.json …  transcript.jsonl  session.jsonl.gz  stdout.log stderr.log
 ```
+
+`transcript.jsonl` events carry `stage, session_id, seq, ts, turn, model`. Assistant events also carry `usage`
+and `stop_reason` (on the turn's first event), and an `error` when the turn failed. Tool events carry `tool` and
+`call_id`; calls also have `arguments`, and results have `text` and `is_error`. Nothing is truncated.
+`session_capture.transcript_from_session_gz()` rebuilds a transcript from a saved `session.jsonl.gz`.
 
 The pipeline never copies source trees (`baseline/`, `src/`, `source/`, …). Files over 2 MB are skipped.
 
@@ -143,8 +187,9 @@ It then removes that repo's leftover podman containers and images by their exact
 | [`vapt_pipeline/defensive.py`](vapt_pipeline/defensive.py) | runs one `loop-defensive` workflow, harvests run dir + report |
 | [`vapt_pipeline/session_capture.py`](vapt_pipeline/session_capture.py) | exports Loop's `sessions.db` (adapted from cyber-live-range) |
 | [`vapt_pipeline/tracing.py`](vapt_pipeline/tracing.py) | Langfuse spans, scores, TRACEPARENT for Loop |
+| [`vapt_pipeline/judge.py`](vapt_pipeline/judge.py) | LLM judge: endpoint from Loop's config, evidence bundle, rubric, judge.json, Langfuse scores |
 | [`vapt_pipeline/pipeline.py`](vapt_pipeline/pipeline.py) | one repo end to end |
 | [`vapt_pipeline/worker.py`](vapt_pipeline/worker.py) | claim/heartbeat/finish loop, reaper, podman GC |
-| [`tests/`](tests/) | unit tests + an end-to-end run against fake `loop`/`loop-defensive` that checks the trace tree |
+| [`tests/`](tests/) | unit tests + an end-to-end run against fake `loop`/`loop-defensive` and a fake model endpoint that checks the trace tree and judge |
 
 Tests: `pytest` (no LLM, podman or network needed).

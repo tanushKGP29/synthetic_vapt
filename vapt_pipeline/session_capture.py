@@ -71,12 +71,81 @@ def summarize(payloads: list[dict]) -> dict:
     }
 
 
-def export(cache_loop_dir: Path, since: float, out: Path | None, exclude: Collection[Path] = ()) -> dict:
-    """Write all sessions' raw entries to `out` (jsonl.gz) and return a summary.
+def _text(content) -> str:
+    if isinstance(content, str):
+        return content
+    return "\n".join(b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text")
+
+
+def transcript_events(entries: list[tuple[str, int, dict]], stage: str | None = None) -> list[dict]:
+    """One event per reasoning block, response, tool call and tool result, in order, untruncated.
+
+    Event types: user | reasoning | response | tool_call | tool_result.
+    Assistant events carry `turn`, `model` and (on the first event of the turn) `usage` and `stop_reason`.
+    """
+    events: list[dict] = []
+    turn = 0
+    for sid, seq, p in entries:
+        if p.get("type") != "message":
+            continue
+        m = p.get("message") or {}
+        role = m.get("role")
+        base = {"stage": stage, "session_id": sid, "seq": seq, "ts": m.get("timestamp") or p.get("timestamp")}
+        if role == "user":
+            events.append({**base, "type": "user", "text": _text(m.get("content"))})
+        elif role == "assistant":
+            turn += 1
+            head = {"turn": turn, "model": m.get("model"), "usage": m.get("usage"), "stop_reason": m.get("stopReason")}
+            blocks = [b for b in m.get("content") or [] if isinstance(b, dict)]
+            if not blocks:  # e.g. a turn that ended in a provider error
+                events.append({**base, **head, "type": "response", "text": "", "error": m.get("errorMessage")})
+            for b in blocks:
+                t = b.get("type")
+                if t == "thinking":
+                    ev = {"type": "reasoning", "text": b.get("thinking", "")}
+                elif t == "text":
+                    ev = {"type": "response", "text": b.get("text", "")}
+                elif t in ("toolCall", "tool_use"):
+                    ev = {"type": "tool_call", "tool": b.get("name"), "call_id": b.get("id"),
+                          "arguments": b.get("arguments", b.get("input"))}
+                else:
+                    continue
+                events.append({**base, **head, **ev})
+                head = {"turn": turn, "model": m.get("model")}  # usage only once per turn
+        elif role == "toolResult":
+            events.append({
+                **base, "type": "tool_result", "tool": m.get("toolName"), "call_id": m.get("toolCallId"),
+                "is_error": bool(m.get("isError") or (m.get("details") or {}).get("is_error")),
+                "text": _text(m.get("content")),
+            })
+    return events
+
+
+def write_transcript(entries: list[tuple[str, int, dict]], path: Path, stage: str | None = None) -> int:
+    events = transcript_events(entries, stage)
+    with open(path, "w", encoding="utf-8") as fh:
+        for ev in events:
+            fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
+    return len(events)
+
+
+def transcript_from_session_gz(session_gz: Path, path: Path, stage: str | None = None) -> int:
+    """Rebuild transcript.jsonl from a saved session.jsonl.gz."""
+    with gzip.open(session_gz, "rt", encoding="utf-8") as fh:
+        rows = [json.loads(l) for l in fh if l.strip()]
+    return write_transcript([(r["session_id"], r["seq"], r["entry"]) for r in rows], path, stage)
+
+
+def export(
+    cache_loop_dir: Path, since: float, out: Path | None, transcript: Path | None = None,
+    stage: str | None = None, exclude: Collection[Path] = (),
+) -> dict:
+    """Write all sessions' raw entries to `out` (jsonl.gz), an event `transcript` (.jsonl), and return a summary.
 
     `exclude`: databases of earlier stages, which `since` alone can't tell apart when
     one stage ends within a second of the next one's start.
     """
+    entries: list[tuple[str, int, dict]] = []
     payloads: list[dict] = []
     session_ids: list[str] = []
     fh = gzip.open(out, "wt", encoding="utf-8") if out else None
@@ -97,11 +166,14 @@ def export(cache_loop_dir: Path, since: float, out: Path | None, exclude: Collec
                 except json.JSONDecodeError:
                     continue
                 payloads.append(payload)
+                entries.append((sid, seq, payload))
                 if fh:
                     fh.write(json.dumps({"session_id": sid, "seq": seq, "entry": payload}, ensure_ascii=False) + "\n")
     finally:
         if fh:
             fh.close()
+    if transcript and entries:
+        write_transcript(entries, transcript, stage)
     summary = summarize(payloads)
     summary["session_ids"] = session_ids
     return summary

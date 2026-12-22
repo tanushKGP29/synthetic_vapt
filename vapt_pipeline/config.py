@@ -57,6 +57,10 @@ class Settings:
     audit_timeout: int = field(default_factory=lambda: _int("VAPT_AUDIT_TIMEOUT", 3600))
     clone_timeout: int = field(default_factory=lambda: _int("VAPT_CLONE_TIMEOUT", 300))
     max_repo_mb: int = field(default_factory=lambda: _int("VAPT_MAX_REPO_MB", 1024))
+    # Loop gives up when the model sends no response headers for this long (long contexts need minutes).
+    response_timeout_ms: int = field(default_factory=lambda: _int("VAPT_RESPONSE_TIMEOUT_MS", 600_000))
+    # Re-run a stage that died on a model/transport error (Loop does not retry those mid-episode).
+    stage_retries: int = field(default_factory=lambda: _int("VAPT_STAGE_RETRIES", 1))
 
     # queue behaviour
     max_attempts: int = field(default_factory=lambda: _int("VAPT_MAX_ATTEMPTS", 2))
@@ -66,6 +70,15 @@ class Settings:
     save_sessions: bool = field(default_factory=lambda: os.environ.get("VAPT_SAVE_SESSIONS", "1") != "0")
     keep_workdir: bool = field(default_factory=lambda: os.environ.get("VAPT_KEEP_WORKDIR", "0") == "1")
     max_artifact_bytes: int = field(default_factory=lambda: _int("VAPT_MAX_ARTIFACT_BYTES", 2_000_000))
+
+    # LLM judge: grades each stage's output and workflow. Same endpoint as the agent unless overridden.
+    judge: bool = field(default_factory=lambda: os.environ.get("VAPT_JUDGE", "1") != "0")
+    judge_model: str | None = field(default_factory=lambda: os.environ.get("VAPT_JUDGE_MODEL") or None)
+    judge_provider: str | None = field(default_factory=lambda: os.environ.get("VAPT_JUDGE_PROVIDER") or None)
+    judge_base_url: str | None = field(default_factory=lambda: os.environ.get("VAPT_JUDGE_BASE_URL") or None)
+    judge_timeout: int = field(default_factory=lambda: _int("VAPT_JUDGE_TIMEOUT", 600))
+    judge_max_chars: int = field(default_factory=lambda: _int("VAPT_JUDGE_MAX_CHARS", 120_000))
+    judge_max_tokens: int = field(default_factory=lambda: _int("VAPT_JUDGE_MAX_TOKENS", 12_000))
 
     # Langfuse labels
     run_name: str = field(default_factory=lambda: os.environ.get("VAPT_RUN_NAME", "vapt"))

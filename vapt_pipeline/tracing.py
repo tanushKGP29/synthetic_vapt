@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import uuid
 from typing import Any, Iterator
 
 from .config import Settings, langfuse_configured
@@ -35,23 +36,24 @@ class Tracer:
             self.lf = Langfuse(environment=settings.trace_env, release=_release())
 
     def trace_id_for(self, repo: Repo, attempt: int) -> str | None:
+        """Fresh per attempt (a requeued job restarts at attempt 1, so a seed on attempt would merge traces).
+        The id is written to the queue and job.json when the job starts."""
         if not self.lf:
             return None
         from langfuse import Langfuse
 
-        return Langfuse.create_trace_id(seed=f"{self.settings.run_name}:{repo.key}:{attempt}")
+        return Langfuse.create_trace_id(seed=f"{self.settings.run_name}:{repo.key}:{attempt}:{uuid.uuid4()}")
 
     def session_id(self, repo: Repo) -> str:
         return f"{self.settings.run_name}:{repo.key}"[:200]
 
     @contextlib.contextmanager
-    def repo(self, repo: Repo, job_id: int, attempt: int, worker: str) -> Iterator["Span"]:
-        if not self.lf:
+    def repo(self, repo: Repo, job_id: int, attempt: int, worker: str, trace_id: str | None) -> Iterator["Span"]:
+        if not self.lf or not trace_id:
             yield Span(None)
             return
         from langfuse import propagate_attributes
 
-        trace_id = self.trace_id_for(repo, attempt)
         with self.lf.start_as_current_observation(
             trace_context={"trace_id": trace_id},
             name="vapt.repo",

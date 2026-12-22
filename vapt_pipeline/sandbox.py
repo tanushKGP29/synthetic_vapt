@@ -60,6 +60,28 @@ class WorkerSandbox:
         if not gitconfig.exists():
             # Never prompt for credentials on private/deleted repos; fail fast instead.
             gitconfig.write_text("[credential]\n\thelper =\n[core]\n\taskPass =\n")
+        self._prepare_loop_agent_dir()
+
+    @property
+    def loop_agent_dir(self) -> Path:
+        return self.root / "loop-agent"
+
+    def _prepare_loop_agent_dir(self) -> None:
+        """A Loop config dir for this worker: the user's settings.json with pipeline overrides,
+        and links to their auth/model files. loop-defensive copies `responseHeaderTimeoutMs` from here."""
+        base, dst = self.settings.loop_agent_dir, self.loop_agent_dir
+        dst.mkdir(parents=True, exist_ok=True)
+        try:
+            cfg = json.loads((base / "settings.json").read_text())
+        except (OSError, json.JSONDecodeError):
+            cfg = {}
+        cfg["responseHeaderTimeoutMs"] = self.settings.response_timeout_ms
+        (dst / "settings.json").write_text(json.dumps(cfg, indent=2))
+        for name in ("auth.json", "models.json", "models-store.json"):
+            src, link = base / name, dst / name
+            if src.exists() and not link.is_symlink():
+                link.unlink(missing_ok=True)
+                link.symlink_to(src)
 
     def env(self, job_dir: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
         real_home = Path.home()
@@ -68,7 +90,7 @@ class WorkerSandbox:
             HOME=str(self.home),
             XDG_DATA_HOME=os.environ.get("XDG_DATA_HOME", str(real_home / ".local" / "share")),
             XDG_CONFIG_HOME=os.environ.get("XDG_CONFIG_HOME", str(real_home / ".config")),
-            LOOP_CODING_AGENT_DIR=str(self.settings.loop_agent_dir),
+            LOOP_CODING_AGENT_DIR=str(self.loop_agent_dir),
             DEFENSIVE_RUNS=str(job_dir / "runs"),
             GIT_TERMINAL_PROMPT="0",
         )
