@@ -95,7 +95,10 @@ def test_e2e_without_langfuse(tmp_path, origin, monkeypatch):
     assert a[a.index("--trace-session") + 1] == "test-run:acme/widget"
     assert "stage:patch" in a and "repo=acme/widget" in a and calls[0]["traceparent"] is None
     # Loop stops itself before the stage timeout, and keeps the rest of its settings
-    assert calls[0]["settings"] == {"defaultModel": "GLM-5.3", "timeouts": {"runBudgetMs": (s.patch_timeout - 120) * 1000}}
+    assert calls[0]["settings"] == {
+        "defaultModel": "GLM-5.3", "responseHeaderTimeoutMs": s.response_timeout_ms,
+        "timeouts": {"runBudgetMs": (s.patch_timeout - 120) * 1000},
+    }
     # cleanup: job dir, clone and Loop configs gone
     assert not sb.job_dir(job.id).exists() and not sb.bare_path(urls.parse("acme/widget")).exists()
     assert not (sb.cache / "loop").exists()

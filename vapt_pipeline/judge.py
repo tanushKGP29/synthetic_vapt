@@ -120,7 +120,12 @@ def resolve_endpoint(settings: Settings) -> Endpoint:
 
 
 def _find_base_url(store: dict, provider: str, model: str) -> str | None:
-    p = store.get(provider) or (store.get("providers") or {}).get(provider) or {}
+    providers = store.get("providers") or {}
+    if isinstance(providers, list):  # Loop's settings.json/models.json: [{"id": ..., "baseUrl": ...}]
+        providers = {p.get("id"): p for p in providers if isinstance(p, dict)}
+    p = store.get(provider) or providers.get(provider) or {}
+    if not isinstance(p, dict):
+        p = {}
     models = p.get("models") or []
     for m in models:
         if isinstance(m, dict) and (m.get("id") == model or m.get("name") == model) and m.get("baseUrl"):
