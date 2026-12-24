@@ -20,6 +20,8 @@ def load_dotenv(path: Path = Path(".env")) -> None:
         v = v.strip()
         if v[:1] in ("'", '"') and v[0] in v[1:]:
             v = v[1 : v.index(v[0], 1)]
+        elif v.startswith("#"):  # `KEY=   # comment` is an empty value
+            v = ""
         else:
             v = re.split(r"\s+#", v, maxsplit=1)[0].strip()
         os.environ.setdefault(k.strip(), v)

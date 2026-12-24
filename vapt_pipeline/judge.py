@@ -93,18 +93,27 @@ class Endpoint:
 
 
 def resolve_endpoint(settings: Settings) -> Endpoint:
-    """Same model endpoint as the agent: VAPT_JUDGE_* overrides, else VAPT_MODEL/PROVIDER, else Loop's config."""
+    """Two modes:
+    - separate endpoint: VAPT_JUDGE_BASE_URL is set -> VAPT_JUDGE_MODEL is required and only VAPT_JUDGE_API_KEY
+      is sent (never the agent's provider key, which belongs to another server; empty = no auth header).
+    - same endpoint as the agent (default): VAPT_JUDGE_MODEL/PROVIDER, else VAPT_MODEL/PROVIDER, else Loop's
+      config; baseUrl from Loop's models-store.json, key from Loop's auth.json.
+    """
+    if settings.judge_base_url:
+        if not settings.judge_model:
+            raise JudgeError("VAPT_JUDGE_BASE_URL is set, so VAPT_JUDGE_MODEL must name a model on that endpoint")
+        return Endpoint(model=settings.judge_model, provider=settings.judge_provider or "judge",
+                        base_url=settings.judge_base_url.rstrip("/"), api_key=os.environ.get("VAPT_JUDGE_API_KEY") or "")
     agent_dir = settings.loop_agent_dir
     cfg = _json(agent_dir / "settings.json")
     model = settings.judge_model or settings.model or cfg.get("defaultModel") or "GLM-5.3"
     provider = settings.judge_provider or settings.provider or cfg.get("defaultProvider") or "soket"
 
-    base_url = settings.judge_base_url
-    if not base_url:
-        for f in ("models-store.json", "models.json"):
-            base_url = _find_base_url(_json(agent_dir / f), provider, model)
-            if base_url:
-                break
+    base_url = None
+    for f in ("models-store.json", "models.json"):
+        base_url = _find_base_url(_json(agent_dir / f), provider, model)
+        if base_url:
+            break
     if not base_url:
         base_url = ((cfg.get("providers") or {}).get(provider) or {}).get("baseUrl")
     if not base_url:
@@ -158,8 +167,9 @@ class Client:
                 time.sleep(min(60, 5 * 2 ** (i - 1)))
             req = urllib.request.Request(
                 f"{self.ep.base_url}/chat/completions", data=json.dumps(body).encode(), method="POST",
-                headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.ep.api_key}",
-                         "Accept": "text/event-stream" if stream else "application/json"},
+                headers={"Content-Type": "application/json",
+                         "Accept": "text/event-stream" if stream else "application/json",
+                         **({"Authorization": f"Bearer {self.ep.api_key}"} if self.ep.api_key else {})},
             )
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout) as r:

@@ -102,14 +102,14 @@ def test_dotenv_inline_comments(tmp_path, monkeypatch):
     from vapt_pipeline.config import load_dotenv
 
     p = tmp_path / ".env"
-    p.write_text("A_X=https://h.example   # note\nB_X='q # kept'\n# C_X=1\nD_X=plain\n")
-    for k in ("A_X", "B_X", "C_X", "D_X"):
+    p.write_text("A_X=https://h.example   # note\nB_X='q # kept'\n# C_X=1\nD_X=plain\nE_X=     # empty, just a comment\n")
+    for k in ("A_X", "B_X", "C_X", "D_X", "E_X"):
         monkeypatch.delenv(k, raising=False)
     load_dotenv(p)
     import os
 
     assert os.environ["A_X"] == "https://h.example" and os.environ["B_X"] == "q # kept"
-    assert "C_X" not in os.environ and os.environ["D_X"] == "plain"
+    assert "C_X" not in os.environ and os.environ["D_X"] == "plain" and os.environ["E_X"] == ""
 
 
 def test_tree_bytes_fetches_blobs_in_one_batch(tmp_path):

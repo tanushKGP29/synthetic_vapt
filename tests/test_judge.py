@@ -100,12 +100,17 @@ def test_resolve_endpoint_from_loop_config(tmp_path, monkeypatch):
     assert (ep.model, ep.provider, ep.base_url, ep.api_key) == ("GLM-5.3", "soket", "https://api.example/v1", "sk-test")
     s.judge_model = "other"
     assert judge.resolve_endpoint(s).base_url == "http://wrong"
-    monkeypatch.setenv("VAPT_JUDGE_API_KEY", "sk-env")
-    s.judge_base_url = "http://override/v1"
+    # separate judge endpoint: needs its own model, and never gets the agent's provider key
+    s.judge_base_url, s.judge_model = "http://judge-host/v1/", None
+    with pytest.raises(judge.JudgeError, match="VAPT_JUDGE_MODEL"):
+        judge.resolve_endpoint(s)
+    s.judge_model = "qwen-judge"
     ep = judge.resolve_endpoint(s)
-    assert ep.api_key == "sk-env" and ep.base_url == "http://override/v1"
+    assert (ep.model, ep.base_url, ep.api_key) == ("qwen-judge", "http://judge-host/v1", "")
+    monkeypatch.setenv("VAPT_JUDGE_API_KEY", "sk-judge")
+    assert judge.resolve_endpoint(s).api_key == "sk-judge"
     with pytest.raises(judge.JudgeError):
-        judge.resolve_endpoint(Settings(loop_agent_dir=tmp_path / "none", judge_base_url=None, provider="nobody"))
+        judge.resolve_endpoint(Settings(loop_agent_dir=tmp_path / "none", judge_base_url=None, judge_provider=None, provider="nobody"))
 
 
 def test_parse_and_normalize():

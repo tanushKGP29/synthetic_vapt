@@ -106,9 +106,11 @@ Besides the scores, the judge returns `verdict` (pass/partial/fail), `overall`, 
 `usable_as_training_data` and a `summary`. The full review is saved to `<stage>/judge.json`, and the headline goes
 into `job.json`, the queue row, `vapt export` and the Langfuse scores.
 
-The endpoint comes from Loop's own config (`defaultModel`/`defaultProvider`, `models-store.json` baseUrl,
-`auth.json` key), so it is the same server the agent uses. Override with `VAPT_JUDGE_MODEL`, `VAPT_JUDGE_PROVIDER`,
-`VAPT_JUDGE_BASE_URL` and `VAPT_JUDGE_API_KEY`, or switch the judge off with `VAPT_JUDGE=0`. A judge failure never
+By default the judge uses the agent's endpoint, read from Loop's own config (`defaultModel`/`defaultProvider`,
+the `models-store.json` baseUrl, and the `auth.json` key). To grade on a **separate endpoint**, set
+`VAPT_JUDGE_BASE_URL` (any OpenAI-compatible `/v1`) and `VAPT_JUDGE_MODEL`, plus `VAPT_JUDGE_API_KEY` if that server
+needs one. Only that key is sent to it, never the agent's provider key. `vapt doctor` prints which endpoint the judge
+will use. `VAPT_JUDGE=0` switches the judge off. A judge failure never
 fails the job; it is recorded as `judge.error` and the score `judge_<stage>_verdict=ERROR`.
 
 ```bash
